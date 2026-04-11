@@ -18,6 +18,7 @@ jobs:
       MOBSF_BASE_URL: ${{ vars.MOBSF_BASE_URL }}
       APK_ARTIFACT_NAME: ${{ vars.APK_ARTIFACT_NAME }}
       APK_FILE_PATTERN: ${{ vars.APK_FILE_PATTERN }}
+
     steps:
       - name: Resolve artifact settings
         id: cfg
@@ -66,7 +67,6 @@ jobs:
           }
 
           Write-Host "Using APK: $($apkFile.FullName)"
-
           "apk_path=$($apkFile.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "apk_name=$($apkFile.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
@@ -92,8 +92,8 @@ jobs:
             exit 1
           }
 
-          $maxAttempts = 30
-          $retryDelaySeconds = 10
+          $maxAttempts = 6
+          $retryDelaySeconds = 15
 
           Write-Host "Uploading APK to MobSF from: $apkPath"
           $uploadResult = curl.exe -sS -X POST "$baseUrl/api/v1/upload" `
@@ -132,6 +132,38 @@ jobs:
             exit 1
           }
 
+          function Test-MobsfReportReady {
+            param(
+              [Parameter(Mandatory = $true)]
+              $ReportObject
+            )
+
+            if ($null -eq $ReportObject) {
+              return $false
+            }
+
+            $json = $ReportObject | ConvertTo-Json -Depth 100
+
+            if ([string]::IsNullOrWhiteSpace($json)) {
+              return $false
+            }
+
+            if ($json -match 'The file is not uploaded/available') {
+              return $false
+            }
+
+            if ($json -eq '{}') {
+              return $false
+            }
+
+            $propertyCount = $ReportObject.PSObject.Properties.Name.Count
+            if ($propertyCount -lt 5) {
+              return $false
+            }
+
+            return $true
+          }
+
           $reportReady = $false
 
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
@@ -144,20 +176,15 @@ jobs:
                 -Headers @{ Authorization = $apiKey } `
                 -Body @{ hash = $hash }
 
+              if (Test-MobsfReportReady -ReportObject $report) {
+                $report | ConvertTo-Json -Depth 100 | Set-Content mobsf_results.json
+                $reportReady = $true
+                Write-Host 'MobSF static report is ready.'
+                break
+              }
+
               if ($null -ne $report) {
-                $reportJson = $report | ConvertTo-Json -Depth 100
-
-                if (-not [string]::IsNullOrWhiteSpace($reportJson) -and
-                    $reportJson -notmatch 'The file is not uploaded/available' -and
-                    $reportJson -notmatch '"error"\s*:' -and
-                    $reportJson -ne '{}') {
-                  $reportJson | Set-Content mobsf_results.json
-                  $reportReady = $true
-                  Write-Host 'MobSF static report is ready.'
-                  break
-                }
-
-                $reportJson | Set-Content mobsf_report_last_response.json
+                $report | ConvertTo-Json -Depth 100 | Set-Content mobsf_report_last_response.json
               }
             } catch {
               $message = $_.Exception.Message
