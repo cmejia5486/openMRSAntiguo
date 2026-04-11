@@ -52,7 +52,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Resolve CodeQL configuration
+      - name: Resolve workflow configuration
         id: cfg
         shell: bash
         env:
@@ -62,12 +62,19 @@ jobs:
           INPUT_BUILD_COMMAND: ${{ inputs.build-command }}
           INPUT_CODEQL_JAVA_VERSION: ${{ inputs.codeql-java-version }}
           INPUT_ANDROID_SDK_JAVA_VERSION: ${{ inputs.android-sdk-java-version }}
+
           VAR_CODEQL_LANGUAGE: ${{ vars.CODEQL_LANGUAGE }}
           VAR_CODEQL_BUILD_MODE: ${{ vars.CODEQL_BUILD_MODE }}
           VAR_CODEQL_CONFIG_FILE: ${{ vars.CODEQL_CONFIG_FILE }}
           VAR_CODEQL_BUILD_COMMAND: ${{ vars.CODEQL_BUILD_COMMAND }}
           VAR_CODEQL_JAVA_VERSION: ${{ vars.CODEQL_JAVA_VERSION }}
           VAR_ANDROID_SDK_JAVA_VERSION: ${{ vars.ANDROID_SDK_JAVA_VERSION }}
+
+          VAR_APK_SOURCE: ${{ vars.APK_SOURCE }}
+          VAR_APK_GLOB: ${{ vars.APK_GLOB }}
+          VAR_APK_PROVIDED_DIR: ${{ vars.APK_PROVIDED_DIR }}
+          VAR_APK_FILE_PATTERN: ${{ vars.APK_FILE_PATTERN }}
+          VAR_APK_ARTIFACT_NAME: ${{ vars.APK_ARTIFACT_NAME }}
         run: |
           set -euo pipefail
 
@@ -78,12 +85,37 @@ jobs:
           java_version="${INPUT_CODEQL_JAVA_VERSION:-}"
           android_sdk_java_version="${INPUT_ANDROID_SDK_JAVA_VERSION:-}"
 
+          apk_source="${VAR_APK_SOURCE:-}"
+          apk_glob="${VAR_APK_GLOB:-}"
+          apk_provided_dir="${VAR_APK_PROVIDED_DIR:-}"
+          apk_file_pattern="${VAR_APK_FILE_PATTERN:-}"
+          apk_artifact_name="${VAR_APK_ARTIFACT_NAME:-}"
+
           [ -z "$language" ] && language="${VAR_CODEQL_LANGUAGE:-java}"
           [ -z "$build_mode" ] && build_mode="${VAR_CODEQL_BUILD_MODE:-manual}"
           [ -z "$config_file" ] && config_file="${VAR_CODEQL_CONFIG_FILE:-.github/codeql/codeql-security.yml}"
-          [ -z "$build_command" ] && build_command="${VAR_CODEQL_BUILD_COMMAND:-./gradlew :openmrs-client:assembleDebug --no-daemon -x lint}"
-          [ -z "$java_version" ] && java_version="${VAR_CODEQL_JAVA_VERSION:-11}"
+          [ -z "$build_command" ] && build_command="${VAR_CODEQL_BUILD_COMMAND:-./gradlew assembleDebug --no-daemon -x lint}"
+          [ -z "$java_version" ] && java_version="${VAR_CODEQL_JAVA_VERSION:-17}"
           [ -z "$android_sdk_java_version" ] && android_sdk_java_version="${VAR_ANDROID_SDK_JAVA_VERSION:-17}"
+
+          [ -z "$apk_source" ] && apk_source="codeql"
+          [ -z "$apk_glob" ] && apk_glob="**/*debug*.apk"
+          [ -z "$apk_provided_dir" ] && apk_provided_dir="apk"
+          [ -z "$apk_file_pattern" ] && apk_file_pattern="*.apk"
+          [ -z "$apk_artifact_name" ] && apk_artifact_name="mobile-apk"
+
+          case "$apk_source" in
+            codeql|provided) ;;
+            *)
+              echo "Unsupported APK_SOURCE: $apk_source"
+              exit 1
+              ;;
+          esac
+
+          if [ "$apk_source" = "codeql" ] && [ "$build_mode" != "manual" ]; then
+            echo "APK_SOURCE=codeql requires CODEQL_BUILD_MODE=manual"
+            exit 1
+          fi
 
           echo "language=$language" >> "$GITHUB_OUTPUT"
           echo "build_mode=$build_mode" >> "$GITHUB_OUTPUT"
@@ -91,6 +123,11 @@ jobs:
           echo "build_command=$build_command" >> "$GITHUB_OUTPUT"
           echo "java_version=$java_version" >> "$GITHUB_OUTPUT"
           echo "android_sdk_java_version=$android_sdk_java_version" >> "$GITHUB_OUTPUT"
+          echo "apk_source=$apk_source" >> "$GITHUB_OUTPUT"
+          echo "apk_glob=$apk_glob" >> "$GITHUB_OUTPUT"
+          echo "apk_provided_dir=$apk_provided_dir" >> "$GITHUB_OUTPUT"
+          echo "apk_file_pattern=$apk_file_pattern" >> "$GITHUB_OUTPUT"
+          echo "apk_artifact_name=$apk_artifact_name" >> "$GITHUB_OUTPUT"
 
           echo "language=$language"
           echo "build_mode=$build_mode"
@@ -98,26 +135,32 @@ jobs:
           echo "build_command=$build_command"
           echo "java_version=$java_version"
           echo "android_sdk_java_version=$android_sdk_java_version"
+          echo "apk_source=$apk_source"
+          echo "apk_glob=$apk_glob"
+          echo "apk_provided_dir=$apk_provided_dir"
+          echo "apk_file_pattern=$apk_file_pattern"
+          echo "apk_artifact_name=$apk_artifact_name"
 
       - name: Set up JDK for Android SDK tools
-        if: ${{ steps.cfg.outputs.language == 'java' }}
+        if: ${{ steps.cfg.outputs.language == 'java' && steps.cfg.outputs.build_mode == 'manual' }}
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ steps.cfg.outputs.android_sdk_java_version }}
 
       - name: Set up Android SDK
-        if: ${{ steps.cfg.outputs.language == 'java' }}
+        if: ${{ steps.cfg.outputs.language == 'java' && steps.cfg.outputs.build_mode == 'manual' }}
         uses: android-actions/setup-android@v3
 
-      - name: Set up JDK for build
+      - name: Set up JDK for JVM tools
+        if: ${{ steps.cfg.outputs.language == 'java' }}
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ steps.cfg.outputs.java_version }}
 
       - name: Prepare Android local.properties
-        if: ${{ steps.cfg.outputs.language == 'java' }}
+        if: ${{ steps.cfg.outputs.language == 'java' && steps.cfg.outputs.build_mode == 'manual' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -131,7 +174,7 @@ jobs:
           fi
 
       - name: Restore release keystore from secret
-        if: ${{ steps.cfg.outputs.language == 'java' }}
+        if: ${{ steps.cfg.outputs.language == 'java' && steps.cfg.outputs.build_mode == 'manual' }}
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -167,6 +210,72 @@ jobs:
         run: |
           set -euo pipefail
           eval "${{ steps.cfg.outputs.build_command }}"
+
+      - name: Resolve APK for downstream jobs
+        id: resolve_apk
+        shell: bash
+        env:
+          APK_SOURCE: ${{ steps.cfg.outputs.apk_source }}
+          APK_GLOB: ${{ steps.cfg.outputs.apk_glob }}
+          APK_PROVIDED_DIR: ${{ steps.cfg.outputs.apk_provided_dir }}
+          APK_FILE_PATTERN: ${{ steps.cfg.outputs.apk_file_pattern }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import fnmatch
+          import glob
+          import os
+          import sys
+          from pathlib import Path
+
+          source = os.environ["APK_SOURCE"].strip()
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+
+          candidates = []
+
+          if source == "provided":
+              provided_dir = (workspace / os.environ["APK_PROVIDED_DIR"].strip()).resolve()
+              pattern = os.environ["APK_FILE_PATTERN"].strip()
+              if not provided_dir.exists():
+                  print(f"Provided APK directory does not exist: {provided_dir}", file=sys.stderr)
+                  sys.exit(1)
+
+              for path in provided_dir.rglob("*"):
+                  if path.is_file() and fnmatch.fnmatch(path.name, pattern):
+                      candidates.append(path)
+
+          elif source == "codeql":
+              apk_glob = os.environ["APK_GLOB"].strip()
+              for item in glob.glob(apk_glob, recursive=True):
+                  path = Path(item).resolve()
+                  if path.is_file():
+                      candidates.append(path)
+
+          else:
+              print(f"Unsupported APK source: {source}", file=sys.stderr)
+              sys.exit(1)
+
+          if not candidates:
+              print("No APK candidates were found.", file=sys.stderr)
+              sys.exit(1)
+
+          candidates = sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True)
+          selected = candidates[0]
+
+          print(f"Selected APK: {selected}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"apk_path={selected}\n")
+              fh.write(f"apk_name={selected.name}\n")
+          PY
+
+      - name: Upload APK artifact for downstream jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cfg.outputs.apk_artifact_name }}
+          path: ${{ steps.resolve_apk.outputs.apk_path }}
+          if-no-files-found: error
 
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@v4
@@ -259,4 +368,3 @@ jobs:
             report/*.sarif
             report/codeql/*.sarif
           if-no-files-found: warn
-          
