@@ -4,25 +4,30 @@ on:
   workflow_call:
     inputs:
       codeql-language:
-        description: "Lenguaje para CodeQL"
+        description: "CodeQL language"
         required: false
         type: string
-        default: "java"
+        default: ""
       codeql-build-mode:
-        description: "manual o none"
+        description: "CodeQL build mode: manual or none"
         required: false
         type: string
-        default: "manual"
+        default: ""
       codeql-config-file:
-        description: "Ruta del config de CodeQL"
+        description: "Path to the CodeQL config file"
         required: false
         type: string
-        default: ".github/codeql/codeql-security.yml"
+        default: ""
       build-command:
-        description: "Comando de build para CodeQL cuando build-mode=manual"
+        description: "Build command for CodeQL when build-mode is manual"
         required: false
         type: string
-        default: "./gradlew assembleDebug --no-daemon -x lint"
+        default: ""
+      codeql-java-version:
+        description: "Java version used for the CodeQL build"
+        required: false
+        type: string
+        default: ""
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -42,79 +47,126 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Set up JDK 17
+      - name: Resolve CodeQL configuration
+        id: cfg
+        shell: bash
+        env:
+          INPUT_CODEQL_LANGUAGE: ${{ inputs.codeql-language }}
+          INPUT_CODEQL_BUILD_MODE: ${{ inputs.codeql-build-mode }}
+          INPUT_CODEQL_CONFIG_FILE: ${{ inputs.codeql-config-file }}
+          INPUT_BUILD_COMMAND: ${{ inputs.build-command }}
+          INPUT_CODEQL_JAVA_VERSION: ${{ inputs.codeql-java-version }}
+          VAR_CODEQL_LANGUAGE: ${{ vars.CODEQL_LANGUAGE }}
+          VAR_CODEQL_BUILD_MODE: ${{ vars.CODEQL_BUILD_MODE }}
+          VAR_CODEQL_CONFIG_FILE: ${{ vars.CODEQL_CONFIG_FILE }}
+          VAR_CODEQL_BUILD_COMMAND: ${{ vars.CODEQL_BUILD_COMMAND }}
+          VAR_CODEQL_JAVA_VERSION: ${{ vars.CODEQL_JAVA_VERSION }}
+        run: |
+          set -euo pipefail
+
+          language="${INPUT_CODEQL_LANGUAGE:-}"
+          build_mode="${INPUT_CODEQL_BUILD_MODE:-}"
+          config_file="${INPUT_CODEQL_CONFIG_FILE:-}"
+          build_command="${INPUT_BUILD_COMMAND:-}"
+          java_version="${INPUT_CODEQL_JAVA_VERSION:-}"
+
+          [ -z "$language" ] && language="${VAR_CODEQL_LANGUAGE:-java}"
+          [ -z "$build_mode" ] && build_mode="${VAR_CODEQL_BUILD_MODE:-manual}"
+          [ -z "$config_file" ] && config_file="${VAR_CODEQL_CONFIG_FILE:-.github/codeql/codeql-security.yml}"
+          [ -z "$build_command" ] && build_command="${VAR_CODEQL_BUILD_COMMAND:-./gradlew :openmrs-client:assembleDebug --no-daemon -x lint}"
+          [ -z "$java_version" ] && java_version="${VAR_CODEQL_JAVA_VERSION:-11}"
+
+          echo "language=$language" >> "$GITHUB_OUTPUT"
+          echo "build_mode=$build_mode" >> "$GITHUB_OUTPUT"
+          echo "config_file=$config_file" >> "$GITHUB_OUTPUT"
+          echo "build_command=$build_command" >> "$GITHUB_OUTPUT"
+          echo "java_version=$java_version" >> "$GITHUB_OUTPUT"
+
+          echo "language=$language"
+          echo "build_mode=$build_mode"
+          echo "config_file=$config_file"
+          echo "build_command=$build_command"
+          echo "java_version=$java_version"
+
+      - name: Set up JDK
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: ${{ steps.cfg.outputs.java_version }}
 
       - name: Set up Android SDK
-        if: ${{ inputs.codeql-language == 'java' }}
+        if: ${{ steps.cfg.outputs.language == 'java' }}
         uses: android-actions/setup-android@v3
 
-      - name: Create temporary local.properties
-        if: ${{ inputs.codeql-language == 'java' }}
+      - name: Prepare Android local.properties
+        if: ${{ steps.cfg.outputs.language == 'java' }}
         shell: bash
-        env:
-          KEYSTORE_FILE: ${{ secrets.KEYSTORE_FILE }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
           SDK_PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          if [ -z "${SDK_PATH}" ]; then
-            echo "No se encontró ANDROID_SDK_ROOT ni ANDROID_HOME"
-            exit 1
+          if [ -n "${SDK_PATH}" ]; then
+            printf 'sdk.dir=%s\n' "$SDK_PATH" > local.properties
+            echo "local.properties created"
+          else
+            echo "Android SDK was not detected; continuing without local.properties"
           fi
 
-          {
-            echo "sdk.dir=${SDK_PATH}"
-            [ -n "${KEYSTORE_FILE:-}" ] && echo "KEYSTORE_FILE=${KEYSTORE_FILE}"
-            [ -n "${KEYSTORE_PASSWORD:-}" ] && echo "KEYSTORE_PASSWORD=${KEYSTORE_PASSWORD}"
-            [ -n "${KEY_ALIAS:-}" ] && echo "KEY_ALIAS=${KEY_ALIAS}"
-            [ -n "${KEY_PASSWORD:-}" ] && echo "KEY_PASSWORD=${KEY_PASSWORD}"
-          } > local.properties
-
-          echo "local.properties generado temporalmente"
+      - name: Restore release keystore from secret
+        if: ${{ steps.cfg.outputs.language == 'java' }}
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
+            echo "release.keystore created"
+          else
+            echo "ANDROID_KEYSTORE_BASE64 is empty; continuing without release.keystore"
+          fi
 
       - name: Make gradlew executable
-        if: ${{ inputs.codeql-build-mode == 'manual' && hashFiles('gradlew') != '' }}
+        if: ${{ steps.cfg.outputs.build_mode == 'manual' && hashFiles('gradlew') != '' }}
         shell: bash
         run: chmod +x ./gradlew
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
-          languages: ${{ inputs.codeql-language }}
-          build-mode: ${{ inputs.codeql-build-mode }}
-          config-file: ${{ inputs.codeql-config-file }}
+          languages: ${{ steps.cfg.outputs.language }}
+          build-mode: ${{ steps.cfg.outputs.build_mode }}
+          config-file: ${{ steps.cfg.outputs.config_file }}
 
       - name: Build project for CodeQL
-        if: ${{ inputs.codeql-build-mode == 'manual' }}
+        if: ${{ steps.cfg.outputs.build_mode == 'manual' }}
         shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS_NAME: ${{ secrets.KEYSTORE_ALIAS_NAME }}
+          KEYSTORE_ALIAS_PASS: ${{ secrets.KEYSTORE_ALIAS_PASS }}
+          GOOGLE_PLACE_API_KEY: ${{ secrets.GOOGLE_PLACE_API_KEY }}
         run: |
           set -euo pipefail
-          ${{ inputs.build-command }}
+          eval "${{ steps.cfg.outputs.build_command }}"
 
-      - name: Perform CodeQL Analysis
+      - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@v4
         with:
           output: report/codeql
           upload: false
         continue-on-error: true
 
-      - name: Download detekt CLI
-        if: ${{ inputs.codeql-language == 'java' }}
+      - name: Download Detekt CLI
+        if: ${{ steps.cfg.outputs.language == 'java' }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p tools
           curl -L -o tools/detekt-cli.jar https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8-all.jar
 
-      - name: Run detekt to SARIF
-        if: ${{ inputs.codeql-language == 'java' }}
+      - name: Run Detekt to SARIF
+        if: ${{ steps.cfg.outputs.language == 'java' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -146,7 +198,7 @@ jobs:
             --sarif \
             --output report/semgrep.raw.sarif || true
 
-      - name: Filter Semgrep SARIF keep app code only
+      - name: Filter Semgrep SARIF to keep app code only
         uses: advanced-security/filter-sarif@v1
         with:
           input: report/semgrep.raw.sarif
@@ -158,14 +210,14 @@ jobs:
             -**/*Test*.java
             **/src/**
 
-      - name: Ensure jq
+      - name: Ensure jq is installed
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y jq
 
-      - name: Merge SARIFs CodeQL Detekt Semgrep
+      - name: Merge CodeQL, Detekt, and Semgrep SARIF files
         shell: bash
         run: |
           set -euo pipefail
