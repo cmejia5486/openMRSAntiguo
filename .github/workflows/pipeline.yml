@@ -90,11 +90,13 @@ jobs:
 
   # 3) Runs Mobile Security Framework (MobSF) scan and uploads MobSF JSON reports (trusted only)
   mobsf:
-    needs: [gate, codeql_analysis]
+    needs: [gate, codeql_analysis, security_scans, package_source_zip]
     if: >-
       ${{
         needs.gate.outputs.run_phase2 == 'true' &&
-        needs.codeql_analysis.result == 'success'
+        needs.codeql_analysis.result == 'success' &&
+        needs.security_scans.result == 'success' &&
+        needs.package_source_zip.result == 'success'
       }}
     uses: ./.github/workflows/mobsf.yml
     secrets: inherit
@@ -110,7 +112,7 @@ jobs:
 
   # 5) Generates the VISION360 fingerprint and bundle from all upstream artifacts
   vision360_generator:
-    needs: [gate, codeql_analysis, security_scans, mobsf, package_source_zip]
+    needs: [mobsf]
     if: >-
       ${{
         needs.gate.outputs.run_phase2 == 'true' &&
