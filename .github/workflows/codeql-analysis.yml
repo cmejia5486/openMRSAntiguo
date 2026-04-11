@@ -28,6 +28,11 @@ on:
         required: false
         type: string
         default: ""
+      android-sdk-java-version:
+        description: "Java version used only for Android SDK setup"
+        required: false
+        type: string
+        default: ""
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -56,11 +61,13 @@ jobs:
           INPUT_CODEQL_CONFIG_FILE: ${{ inputs.codeql-config-file }}
           INPUT_BUILD_COMMAND: ${{ inputs.build-command }}
           INPUT_CODEQL_JAVA_VERSION: ${{ inputs.codeql-java-version }}
+          INPUT_ANDROID_SDK_JAVA_VERSION: ${{ inputs.android-sdk-java-version }}
           VAR_CODEQL_LANGUAGE: ${{ vars.CODEQL_LANGUAGE }}
           VAR_CODEQL_BUILD_MODE: ${{ vars.CODEQL_BUILD_MODE }}
           VAR_CODEQL_CONFIG_FILE: ${{ vars.CODEQL_CONFIG_FILE }}
           VAR_CODEQL_BUILD_COMMAND: ${{ vars.CODEQL_BUILD_COMMAND }}
           VAR_CODEQL_JAVA_VERSION: ${{ vars.CODEQL_JAVA_VERSION }}
+          VAR_ANDROID_SDK_JAVA_VERSION: ${{ vars.ANDROID_SDK_JAVA_VERSION }}
         run: |
           set -euo pipefail
 
@@ -69,34 +76,45 @@ jobs:
           config_file="${INPUT_CODEQL_CONFIG_FILE:-}"
           build_command="${INPUT_BUILD_COMMAND:-}"
           java_version="${INPUT_CODEQL_JAVA_VERSION:-}"
+          android_sdk_java_version="${INPUT_ANDROID_SDK_JAVA_VERSION:-}"
 
           [ -z "$language" ] && language="${VAR_CODEQL_LANGUAGE:-java}"
           [ -z "$build_mode" ] && build_mode="${VAR_CODEQL_BUILD_MODE:-manual}"
           [ -z "$config_file" ] && config_file="${VAR_CODEQL_CONFIG_FILE:-.github/codeql/codeql-security.yml}"
           [ -z "$build_command" ] && build_command="${VAR_CODEQL_BUILD_COMMAND:-./gradlew :openmrs-client:assembleDebug --no-daemon -x lint}"
           [ -z "$java_version" ] && java_version="${VAR_CODEQL_JAVA_VERSION:-11}"
+          [ -z "$android_sdk_java_version" ] && android_sdk_java_version="${VAR_ANDROID_SDK_JAVA_VERSION:-17}"
 
           echo "language=$language" >> "$GITHUB_OUTPUT"
           echo "build_mode=$build_mode" >> "$GITHUB_OUTPUT"
           echo "config_file=$config_file" >> "$GITHUB_OUTPUT"
           echo "build_command=$build_command" >> "$GITHUB_OUTPUT"
           echo "java_version=$java_version" >> "$GITHUB_OUTPUT"
+          echo "android_sdk_java_version=$android_sdk_java_version" >> "$GITHUB_OUTPUT"
 
           echo "language=$language"
           echo "build_mode=$build_mode"
           echo "config_file=$config_file"
           echo "build_command=$build_command"
           echo "java_version=$java_version"
+          echo "android_sdk_java_version=$android_sdk_java_version"
 
-      - name: Set up JDK
+      - name: Set up JDK for Android SDK tools
+        if: ${{ steps.cfg.outputs.language == 'java' }}
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ steps.cfg.outputs.java_version }}
+          java-version: ${{ steps.cfg.outputs.android_sdk_java_version }}
 
       - name: Set up Android SDK
         if: ${{ steps.cfg.outputs.language == 'java' }}
         uses: android-actions/setup-android@v3
+
+      - name: Set up JDK for build
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.cfg.outputs.java_version }}
 
       - name: Prepare Android local.properties
         if: ${{ steps.cfg.outputs.language == 'java' }}
