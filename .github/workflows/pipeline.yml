@@ -90,11 +90,15 @@ jobs:
 
   # 3) Runs Mobile Security Framework (MobSF) scan and uploads MobSF JSON reports (trusted only)
   mobsf:
-    needs: [gate]
-    if: ${{ needs.gate.outputs.run_phase2 == 'true' }}
+    needs: [gate, codeql_analysis]
+    if: >-
+      ${{
+        needs.gate.outputs.run_phase2 == 'true' &&
+        needs.codeql_analysis.result == 'success'
+      }}
     uses: ./.github/workflows/mobsf.yml
     secrets: inherit
-
+    
   # 4) Packages repository source code into openMRS.zip and uploads it as an artifact (input for fingerprinting)
   package_source_zip:
     needs: [gate]
