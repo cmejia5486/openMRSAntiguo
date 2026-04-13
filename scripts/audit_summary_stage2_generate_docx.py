@@ -13,6 +13,7 @@ from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 try:
     from lib.ai_runtime import AIRuntime
@@ -119,11 +120,92 @@ def _add_cover(doc: Document, audit_date_str: str, auditor: str) -> None:
     doc.add_page_break()
 
 
-def _add_toc(doc: Document) -> None:
+def _enable_update_fields_on_open(doc: Document) -> None:
+    settings = doc.settings._element
+    existing = settings.xpath('./w:updateFields')
+    if not existing:
+        node = OxmlElement("w:updateFields")
+        node.set(qn("w:val"), "true")
+        settings.append(node)
+
+
+def _make_bookmark_name(text: str, used: set[str]) -> str:
+    base = re.sub(r"[^A-Za-z0-9_]+", "_", str(text)).strip("_")
+    if not base:
+        base = "section"
+    if base[0].isdigit():
+        base = f"s_{base}"
+    name = base[:32]
+    seed = name
+    i = 2
+    while name in used:
+        suffix = f"_{i}"
+        name = f"{seed[:32-len(suffix)]}{suffix}"
+        i += 1
+    used.add(name)
+    return name
+
+
+def _add_bookmark(paragraph, bookmark_name: str, bookmark_id: int) -> None:
+    p = paragraph._p
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), str(bookmark_id))
+    start.set(qn("w:name"), bookmark_name)
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), str(bookmark_id))
+    p.insert(0, start)
+    p.append(end)
+
+
+def _add_internal_hyperlink(paragraph, text: str, anchor: str) -> None:
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("w:anchor"), anchor)
+    hyperlink.set(qn("w:history"), "1")
+
+    run = OxmlElement("w:r")
+    rpr = OxmlElement("w:rPr")
+
+    rstyle = OxmlElement("w:rStyle")
+    rstyle.set(qn("w:val"), "Hyperlink")
+    rpr.append(rstyle)
+
+    color = OxmlElement("w:color")
+    color.set(qn("w:val"), "0563C1")
+    rpr.append(color)
+
+    underline = OxmlElement("w:u")
+    underline.set(qn("w:val"), "single")
+    rpr.append(underline)
+
+    run.append(rpr)
+    text_node = OxmlElement("w:t")
+    text_node.text = text
+    run.append(text_node)
+    hyperlink.append(run)
+    paragraph._p.append(hyperlink)
+
+
+def _insert_paragraph_after(paragraph):
+    new_p = OxmlElement("w:p")
+    paragraph._p.addnext(new_p)
+    return Paragraph(new_p, paragraph._parent)
+
+
+def _render_clickable_toc(after_paragraph, toc_entries: List[tuple[int, str, str]]) -> None:
+    current = after_paragraph
+    for level, title, anchor in toc_entries:
+        p = _insert_paragraph_after(current)
+        p.paragraph_format.left_indent = Inches(0.25 * max(level - 1, 0))
+        p.paragraph_format.space_after = Pt(2)
+        _add_internal_hyperlink(p, title, anchor)
+        current = p
+
+
+def _add_toc(doc: Document):
     doc.add_paragraph("Table of Contents", style="Heading 1")
     p = doc.add_paragraph()
-    _add_field_run(p, r' TOC \o "1-3" \h \z \u ')
     doc.add_page_break()
+    return p
 
 
 def _add_two_col_table(doc: Document, rows: List[List[str]]) -> None:
@@ -389,29 +471,43 @@ def main() -> None:
     _set_doc_defaults(doc)
     _add_header_footer(doc.sections[0], audit_date_str)
     _add_cover(doc, audit_date_str, actors["Auditor"])
-    _add_toc(doc)
+    used_bookmarks: set[str] = set()
+    toc_entries: List[tuple[int, str, str]] = []
+    bookmark_id = 1000
 
-    doc.add_paragraph("1. App information", style="Heading 1")
+    def add_nav_heading(text: str, level: int):
+        nonlocal bookmark_id
+        style = f"Heading {level}"
+        p = doc.add_paragraph(text, style=style)
+        anchor = _make_bookmark_name(text, used_bookmarks)
+        _add_bookmark(p, anchor, bookmark_id)
+        toc_entries.append((level, text, anchor))
+        bookmark_id += 1
+        return p
+
+    toc_placeholder = _add_toc(doc)
+
+    add_nav_heading("1. App information", 1)
     _add_two_col_table(doc, [[k, v] for k, v in app.items()])
 
-    doc.add_paragraph("2. Actors", style="Heading 1")
+    add_nav_heading("2. Actors", 1)
     _add_two_col_table(doc, [["Auditor", actors["Auditor"]], ["Requirement Engineering team", "\n".join(actors["Requirement Engineering team"])], ["Engineering Group (EN)", "\n".join(actors["Engineering Group (EN)"])]])
 
-    doc.add_paragraph("3. Scope and limitations", style="Heading 1")
+    add_nav_heading("3. Scope and limitations", 1)
     doc.add_paragraph("This Audit Summary consolidates the compliance determinations recorded in the audit workbook. The results reflect the assessed application version and the workbook-defined scope. Controls not evidenced as implemented in the workbook are reported as non-compliant for summary purposes.")
 
-    doc.add_paragraph("4. Evidence criteria", style="Heading 1")
+    add_nav_heading("4. Evidence criteria", 1)
     doc.add_paragraph("- Compliant: the workbook provides sufficient evidence that the control is implemented and effective for the assessed scope.\n- Non-compliant: the workbook indicates the control is missing, insufficient, or not evidenced.\n- Not applicable: the control is recorded as out of scope or not relevant for the assessed context.")
 
-    doc.add_paragraph("5. Audit summary", style="Heading 1")
+    add_nav_heading("5. Audit summary", 1)
     doc.add_paragraph("The audit was carried out using the mSEC-AM (mobile SECurity Audit Method).")
     doc.add_paragraph(f"Overall, {int(metrics['total_assessed'])} requirements were assessed. {applicable} were applicable controls and {not_applicable} were recorded as not applicable. Of the applicable controls, {compliant} were compliant and {non_compliant} were non-compliant, resulting in an overall compliance rate of {overall_pct:.2f}% (applicable controls only).")
     doc.add_paragraph("This report summarizes the dominant weakness patterns evidenced by non-compliant requirements and proposes actionable remediations suitable for mHealth/EMR environments handling sensitive health information.")
 
-    doc.add_paragraph("5.1 Key takeaways (Top findings)", style="Heading 2")
+    add_nav_heading("5.1 Key takeaways (Top findings)", 2)
     _add_callout(doc, "Key takeaways (Top findings)", key_takeaways[:7])
 
-    doc.add_paragraph("5.2 Positive controls observed", style="Heading 2")
+    add_nav_heading("5.2 Positive controls observed", 2)
     doc.add_paragraph("All statements below are derived exclusively from controls recorded as Compliant in the audit workbook and include supporting signals (flags and/or evidence). Verification traceability is provided in Appendix B.")
     if pos_controls:
         for pc in pos_controls:
@@ -419,10 +515,10 @@ def main() -> None:
     else:
         doc.add_paragraph("No compliant controls with supporting evidence/flags were available for verification in the workbook.", style="List Bullet")
 
-    doc.add_paragraph("5.3 Risk scoring approach", style="Heading 2")
+    add_nav_heading("5.3 Risk scoring approach", 2)
     doc.add_paragraph("Severity and likelihood ratings in this report follow a qualitative rubric grounded in the audit workbook:\n- Severity reflects potential impact on confidentiality, integrity, and availability of health information, including regulatory exposure.\n- Likelihood is derived from workbook prevalence: the count of non-compliant controls mapped to a weakness pattern as a proxy for exposure.\nLikelihood mapping: High (>=50), Medium-High (20-49), Medium (10-19), Low-Medium (<10).")
 
-    doc.add_paragraph("5.4 Risk triage (prioritized)", style="Heading 2")
+    add_nav_heading("5.4 Risk triage (prioritized)", 2)
     rt = doc.add_table(rows=1, cols=7)
     rt.style = "Table Grid"
     h = rt.rows[0].cells
@@ -447,7 +543,7 @@ def main() -> None:
         row[6].text = _target_timeline(sev)
     doc.add_paragraph()
 
-    doc.add_paragraph("6. Main deficiencies", style="Heading 1")
+    add_nav_heading("6. Main deficiencies", 1)
     doc.add_paragraph("The following deficiencies are synthesized as common weakness patterns based on non-compliant requirements. They are not grouped by category; instead they represent cross-cutting gaps evidenced in the audit workbook.")
     for p in patterns[:10]:
         pat = p["pattern"]
@@ -470,7 +566,7 @@ def main() -> None:
             doc.add_paragraph(f"Evidence anchor (from workbook description): {a}", style="List Bullet")
 
     doc.add_page_break()
-    doc.add_paragraph("7. Recommendations", style="Heading 1")
+    add_nav_heading("7. Recommendations", 1)
     doc.add_paragraph("Recommendations are organized by the same weakness patterns presented in the Main deficiencies section. They target remediation of workbook-evidenced gaps and may include strengthening controls to improve security posture.")
     for p in patterns[:10]:
         pat = p["pattern"]
@@ -487,7 +583,7 @@ def main() -> None:
             doc.add_paragraph(str(r).strip(), style="List Bullet")
 
     doc.add_page_break()
-    doc.add_paragraph("8. Visual Analytics", style="Heading 1")
+    add_nav_heading("8. Visual Analytics", 1)
     doc.add_paragraph("Figures below summarize workbook-derived outcomes and distributions. All figures: source: audit workbook.")
     _add_figure(doc, fig1, "Figure 1. Overall compliance distribution (donut chart; source: audit workbook).")
     _add_figure(doc, fig2, "Figure 2. Share of non-compliances by category (legible horizontal bars; source: audit workbook).")
@@ -495,7 +591,7 @@ def main() -> None:
     _add_figure(doc, fig4, "Figure 4. Counts by category and status (horizontal stacked bars; source: audit workbook).")
 
     doc.add_page_break()
-    doc.add_paragraph("9. Management Action Plan (MAP)", style="Heading 1")
+    add_nav_heading("9. Management Action Plan (MAP)", 1)
     doc.add_paragraph("Severity and likelihood nomenclature follow the rubric in Section 5.3. Likelihood is supported by workbook prevalence counts recorded in the Workbook basis column.")
     mp = doc.add_table(rows=1, cols=9)
     mp.style = "Table Grid"
@@ -528,7 +624,7 @@ def main() -> None:
         row[8].text = "Evidence recorded (tests/configs/release refs); mapped controls can be re-tested and re-scored as compliant."
 
     doc.add_page_break()
-    doc.add_paragraph("Appendix A - Traceability index (non-exhaustive)", style="Heading 1")
+    add_nav_heading("Appendix A - Traceability index (non-exhaustive)", 1)
     doc.add_paragraph("For complete traceability and evidence, refer to the audit workbook.")
     for p in patterns[:10]:
         ex = p.get("example_puids", [])[:5]
@@ -536,7 +632,7 @@ def main() -> None:
             doc.add_paragraph(f"{p['pattern']}: {', '.join(ex)}", style="List Bullet")
 
     doc.add_page_break()
-    doc.add_paragraph("Appendix B - Positive controls verification (workbook traceability)", style="Heading 1")
+    add_nav_heading("Appendix B - Positive controls verification (workbook traceability)", 1)
     doc.add_paragraph("This appendix verifies each Positive controls observed statement by providing the originating PUID, flags used, and an evidence excerpt when available.")
     vb = doc.add_table(rows=1, cols=4)
     vb.style = "Table Grid"
@@ -560,6 +656,8 @@ def main() -> None:
         r[2].text = ""
         r[3].text = ""
 
+    _render_clickable_toc(toc_placeholder, toc_entries)
+    _enable_update_fields_on_open(doc)
     doc.save(out_path)
     print(f"[OK] DOCX generated -> {out_path}")
 
